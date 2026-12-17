@@ -27,28 +27,19 @@ def main():
     mf = dft.RKS(mol)
     mf.xc = "PBE"
     mf.grids.level = 3
+    mf.grids.prune = None
 
     energy = mf.kernel()
 
     if not mf.converged:
         raise RuntimeError("H2 PBE SCF calculation did not converge.")
 
-    print(f"H2 PBE total energy: {energy:.10f} Hartree")
-
     grids = mf.grids
     grids.build(with_non0tab=True)
 
-    ao = mf._numint.eval_ao(
-        mol,
-        grids.coords,
-        deriv=2,
-    )
-
+    ao = mf._numint.eval_ao(mol, grids.coords, deriv=2)
     rho = mf._numint.eval_rho(
-        mol,
-        ao,
-        mf.make_rdm1(),
-        xctype="MGGA",
+        mol, ao, mf.make_rdm1(), xctype="MGGA"
     )
 
     density = rho[0]
@@ -56,39 +47,31 @@ def main():
     tau = rho[5]
 
     descriptors = compute_descriptors(
-        density,
-        grad_density,
-        tau,
+        density, grad_density, tau
     )
 
     density_np = np.asarray(descriptors.density)
-    grad_density_np = np.asarray(grad_density)
-    s_np = np.asarray(descriptors.reduced_gradient)
-    alpha_np = np.asarray(descriptors.alpha)
-    tau_np = np.asarray(descriptors.tau)
-
-    weights = grids.weights
+    weights = np.asarray(grids.weights)
 
     OUTPUT_PATH.parent.mkdir(parents=True, exist_ok=True)
-
     np.savez_compressed(
         OUTPUT_PATH,
         density=density_np,
-        grad_density=grad_density_np,
-        reduced_gradient=s_np,
-        alpha=alpha_np,
-        tau=tau_np,
+        grad_density=np.asarray(grad_density),
+        reduced_gradient=np.asarray(descriptors.reduced_gradient),
+        alpha=np.asarray(descriptors.alpha),
+        tau=np.asarray(descriptors.tau),
         weights=weights,
         coordinates=grids.coords,
         total_energy=np.asarray(energy),
     )
 
-    electron_count = np.sum(density_np * weights)
+    electron_count = np.dot(density_np, weights)
 
+    print(f"H2 PBE total energy: {energy:.10f} Hartree")
     print(f"Number of grid points: {len(density_np)}")
+    print(f"Negative grid weights: {np.count_nonzero(weights < 0)}")
     print(f"Integrated electron count: {electron_count:.10f}")
-    print(f"Reduced gradient range: {s_np.min():.6g} to {s_np.max():.6g}")
-    print(f"Alpha range: {alpha_np.min():.6g} to {alpha_np.max():.6g}")
     print(f"Saved descriptors to: {OUTPUT_PATH}")
 
 

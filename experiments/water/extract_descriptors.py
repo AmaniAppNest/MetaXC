@@ -1,74 +1,83 @@
+"""Extract PBE meta-GGA descriptors for H2O without grid pruning."""
+
+from pathlib import Path
 
 import numpy as np
-from pyscf import gto, dft
+from pyscf import dft, gto
 
 from metaxc.descriptors.metagga import compute_descriptors
 
 
-mol = gto.M(
-    atom="""
+OUTPUT_PATH = Path("data/processed/water_pbe_descriptors.npz")
+
+
+def main():
+    mol = gto.M(
+        atom="""
         O  0.000000  0.000000  0.000000
         H  0.000000 -0.757000  0.587000
         H  0.000000  0.757000  0.587000
-    """,
-    basis="def2-tzvpp",
-    unit="Angstrom",
-    charge=0,
-    spin=0,
-)
+        """,
+        basis="def2-tzvpp",
+        unit="Angstrom",
+        charge=0,
+        spin=0,
+    )
 
-mf = dft.RKS(mol)
-mf.xc = "PBE"
-mf.grids.level = 3
+    mf = dft.RKS(mol)
+    mf.xc = "PBE"
+    mf.grids.level = 3
+    mf.grids.prune = None
 
-energy = mf.kernel()
+    energy = mf.kernel()
 
-if not mf.converged:
-    raise RuntimeError("SCF calculation did not converge.")
+    if not mf.converged:
+        raise RuntimeError("Water PBE SCF calculation did not converge.")
 
-# Build numerical integration grid
-mf.grids.build()
-coords = mf.grids.coords
-weights = mf.grids.weights
+    grids = mf.grids
+    grids.build(with_non0tab=True)
 
-# Evaluate atomic orbitals and meta-GGA quantities
-ao = mf._numint.eval_ao(mol, coords, deriv=1)
+    ao = mf._numint.eval_ao(mol, grids.coords, deriv=2)
+    rho = mf._numint.eval_rho(
+        mol, ao, mf.make_rdm1(), xctype="MGGA"
+    )
 
-rho = mf._numint.eval_rho(
-    mol,
-    ao,
-    mf.make_rdm1(),
-    xctype="MGGA",
-)
+    density = rho[0]
+    grad_density = rho[1:4].T
+    tau = rho[5]
 
-density = rho[0]
-grad_density = rho[1:4].T
-tau = rho[5]
+    descriptors = compute_descriptors(
+        density=density,
+        grad_density=grad_density,
+        tau=tau,
+    )
 
-descriptors = compute_descriptors(
-    density=density,
-    grad_density=grad_density,
-    tau=tau,
-)
+    density_np = np.asarray(descriptors.density)
+    weights_np = np.asarray(grids.weights)
 
-np.savez_compressed(
-    "data/processed/water_pbe_descriptors.npz",
-    coords=coords,
-    weights=weights,
-    density=np.asarray(descriptors.density),
-    grad_density=grad_density,
-    reduced_gradient=np.asarray(descriptors.reduced_gradient),
-    alpha=np.asarray(descriptors.alpha),
-    tau=np.asarray(descriptors.tau),
-    tau_unif=np.asarray(descriptors.tau_unif),
-    total_energy=np.asarray(energy),
-)
+    OUTPUT_PATH.parent.mkdir(parents=True, exist_ok=True)
 
-print("Water descriptor dataset generated.")
-print("Number of grid points:", len(coords))
-print("Density range:", density.min(), density.max())
-print("Reduced gradient range:",
-      descriptors.reduced_gradient.min(),
-      descriptors.reduced_gradient.max())
-print("Alpha range:", descriptors.alpha.min(), descriptors.alpha.max())
-print("Saved: data/processed/water_pbe_descriptors.npz")
+    np.savez_compressed(
+        OUTPUT_PATH,
+        coords=grids.coords,
+        weights=weights_np,
+        density=density_np,
+        grad_density=grad_density,
+        reduced_gradient=np.asarray(descriptors.reduced_gradient),
+        alpha=np.asarray(descriptors.alpha),
+        tau=np.asarray(descriptors.tau),
+        tau_unif=np.asarray(descriptors.tau_unif),
+        total_energy=np.asarray(energy),
+    )
+
+    electron_count = np.dot(density_np, weights_np)
+
+    print(f"Water PBE total energy: {energy:.10f} Hartree")
+    print(f"Number of grid points: {len(density_np)}")
+    print(f"Negative grid weights: {np.count_nonzero(weights_np < 0)}")
+    print(f"Integrated electron count: {electron_count:.10f}")
+    print(f"Saved descriptors to: {OUTPUT_PATH}")
+
+
+if __name__ == "__main__":
+    main()
